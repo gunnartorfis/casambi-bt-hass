@@ -34,11 +34,27 @@ from homeassistant.helpers.httpx_client import get_async_client
 from .const import DOMAIN, PLATFORMS
 
 _LOGGER: Final = logging.getLogger(__name__)
-_DIAG_LOGGER: Final = logging.getLogger(f"{__name__}.diagnostics")
+FORK_VERSION: Final = "0.2.2.post3"
+
+
+class ForkDiagnosticLogger(logging.LoggerAdapter):
+    """Identify the running fork on every diagnostic record."""
+
+    def process(self, msg, kwargs):
+        """Prefix all levels while preserving lazy logging arguments."""
+        return f"[GUNNARTORFIS_CASAMBI_FORK version={FORK_VERSION}] {msg}", kwargs
+
+
+_DIAG_LOGGER: Final = ForkDiagnosticLogger(
+    logging.getLogger(f"{__name__}.diagnostics"), {}
+)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Casambi Bluetooth from a config entry."""
+    _DIAG_LOGGER.info(
+        "CASAMBI_DIAG fork_loaded origin=https://github.com/gunnartorfis/casambi-bt-hass upstream_base=v0.2.2"
+    )
     api = CasambiApi(hass, entry, entry.data[CONF_ADDRESS], entry.data[CONF_PASSWORD])
     await api.connect()
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = api
@@ -289,7 +305,9 @@ class CasambiApi:
 
     async def disconnect(self) -> None:
         """Disconnects from the controller and disables automatic reconnect."""
-        _DIAG_LOGGER.info("CASAMBI_DIAG intentional_disconnect address=%s", self.address)
+        _DIAG_LOGGER.info(
+            "CASAMBI_DIAG intentional_disconnect address=%s", self.address
+        )
         async with self._reconnect_lock:
             if self._cancel_bluetooth_callback is not None:
                 self._cancel_bluetooth_callback()

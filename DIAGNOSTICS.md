@@ -1,10 +1,17 @@
 # Casambi connection diagnostics
 
 This fork's `diagnostics-v0.2.2` branch is based on upstream v0.2.2 and keeps
-`casambi-bt==0.3.2`. Version `0.2.2.post2` adds observation only. It does not
+`casambi-bt==0.3.2`. Version `0.2.2.post3` adds observation only. It does not
 change pairing, credentials, caching, scanning settings, or reconnect policy.
 
-Log messages start with `CASAMBI_DIAG`. INFO records connection attempts and
+Every diagnostic message starts with
+`[GUNNARTORFIS_CASAMBI_FORK version=0.2.2.post3] CASAMBI_DIAG`.
+The version is embedded in the executing Python module, not read from the
+manifest at runtime. A `fork_loaded` startup message also identifies the fork
+URL and upstream base; minute health records repeat the prefix. Check fresh
+timestamps to identify the currently loaded code rather than an earlier boot.
+This identifies the running module, not a cryptographic attestation or an
+automatic check for files replaced on disk since startup. INFO records connection attempts and
 elapsed time, disconnect callbacks, light command start/return/failure, and a
 health snapshot every 60 seconds. DEBUG adds unit update events and at most
 one advertisement record per minute. The timer is removed on integration unload.

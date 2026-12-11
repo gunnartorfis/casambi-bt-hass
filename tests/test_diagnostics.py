@@ -7,6 +7,8 @@ Home Assistant and Casambi dependencies; no replacement implementations are used
 import ast
 from contextlib import contextmanager
 import logging
+import io
+import json
 from pathlib import Path
 from time import monotonic
 from types import SimpleNamespace
@@ -37,6 +39,36 @@ def load_methods(logger, bluetooth):
                      bluetooth=bluetooth, ConnectionStateError=ConnectionStateError, _DIAG_LOGGER=logger)
     exec(compile(module, str(path), "exec"), namespace)
     return type("DiagnosticApi", (), {name: namespace[name] for name in names})
+
+
+class ForkIdentityTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(__file__).parents[1]
+        tree = ast.parse((self.root / "custom_components/casambi_bt/__init__.py").read_text())
+        version_node = next(node for node in tree.body if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == "FORK_VERSION")
+        self.version = ast.literal_eval(version_node.value)
+        logger_class = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "ForkDiagnosticLogger")
+        namespace = {"logging": logging, "FORK_VERSION": self.version}
+        exec(compile(ast.Module(body=[logger_class], type_ignores=[]), "fork_logger", "exec"), namespace)
+        self.adapter_class = namespace["ForkDiagnosticLogger"]
+
+    def test_all_diagnostic_levels_have_runtime_identity(self):
+        output = io.StringIO()
+        logger = logging.Logger("fork_identity", level=logging.DEBUG)
+        handler = logging.StreamHandler(output)
+        logger.addHandler(handler)
+        adapter = self.adapter_class(logger, {})
+        for level in (logging.DEBUG, logging.INFO, logging.WARNING, logging.ERROR):
+            adapter.log(level, "CASAMBI_DIAG event value=%s", "example")
+        lines = output.getvalue().splitlines()
+        self.assertEqual(len(lines), 4)
+        for line in lines:
+            self.assertTrue(line.startswith(f"[GUNNARTORFIS_CASAMBI_FORK version={self.version}] CASAMBI_DIAG "))
+            self.assertIn("value=example", line)
+
+    def test_runtime_identity_matches_release_manifest(self):
+        manifest = json.loads((self.root / "custom_components/casambi_bt/manifest.json").read_text())
+        self.assertEqual(manifest["version"], self.version)
 
 
 class DiagnosticTests(unittest.TestCase):
