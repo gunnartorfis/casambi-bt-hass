@@ -1,7 +1,7 @@
 # Casambi connection diagnostics
 
 This fork's `diagnostics-v0.2.2` branch is based on upstream v0.2.2 and keeps
-`casambi-bt==0.3.2`. Version `0.2.2.post1` adds observation only. It does not
+`casambi-bt==0.3.2`. Version `0.2.2.post2` adds observation only. It does not
 change pairing, credentials, caching, scanning settings, or reconnect policy.
 
 Log messages start with `CASAMBI_DIAG`. INFO records connection attempts and
@@ -9,11 +9,12 @@ elapsed time, disconnect callbacks, light command start/return/failure, and a
 health snapshot every 60 seconds. DEBUG adds unit update events and at most
 one advertisement record per minute. The timer is removed on integration unload.
 
-Enable `custom_components.casambi_bt: debug` with the Home Assistant
+Enable `custom_components.casambi_bt.diagnostics: debug` with the Home Assistant
 `logger.set_level` action. To retain that setting across restarts, merge it
 under `logger.logs` in configuration.yaml. Do not enable raw CasambiBt DEBUG
 logging merely to collect these diagnostics: upstream SDK logs can contain
-protocol data.
+protocol data. Also leave the parent `custom_components.casambi_bt` logger at
+its normal level; its upstream discovery handler logs full advertisements.
 
 Health snapshots show authenticated connection state, connection age, age of
 the last unit update and advertisement callback, the best observed Bluetooth

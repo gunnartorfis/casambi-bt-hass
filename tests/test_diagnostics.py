@@ -34,7 +34,7 @@ def load_methods(logger, bluetooth):
     methods = [node for node in api.body if isinstance(node, ast.FunctionDef) and node.name in names]
     module = ast.Module(body=methods, type_ignores=[])
     namespace = dict(callback=lambda fn: fn, contextmanager=contextmanager, monotonic=monotonic,
-                     bluetooth=bluetooth, ConnectionStateError=ConnectionStateError, _LOGGER=logger)
+                     bluetooth=bluetooth, ConnectionStateError=ConnectionStateError, _DIAG_LOGGER=logger)
     exec(compile(module, str(path), "exec"), namespace)
     return type("DiagnosticApi", (), {name: namespace[name] for name in names})
 
