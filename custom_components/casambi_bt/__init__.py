@@ -4,12 +4,20 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Iterable
+from contextlib import contextmanager
+from datetime import timedelta
 import logging
 from pathlib import Path
+from time import monotonic
 from typing import Final
 
 from CasambiBt import Casambi, Group, Scene, Unit, UnitControlType
-from CasambiBt.errors import AuthenticationError, BluetoothError, NetworkNotFoundError
+from CasambiBt.errors import (
+    AuthenticationError,
+    BluetoothError,
+    ConnectionStateError,
+    NetworkNotFoundError,
+)
 
 from homeassistant.components import bluetooth
 from homeassistant.config_entries import ConfigEntry
@@ -20,6 +28,7 @@ from homeassistant.exceptions import (
     ConfigEntryError,
     ConfigEntryNotReady,
 )
+from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.httpx_client import get_async_client
 
 from .const import DOMAIN, PLATFORMS
@@ -35,6 +44,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
+    entry.async_on_unload(
+        async_track_time_interval(hass, api.log_health, timedelta(seconds=60))
+    )
     return True
 
 
@@ -79,6 +91,91 @@ class CasambiApi:
         self._cancel_bluetooth_callback: Callable[[], None] | None = None
         self._reconnect_lock = asyncio.Lock()
         self._first_disconnect = True
+        self._connected_at: float | None = None
+        self._last_unit_update: float | None = None
+        self._last_advertisement: float | None = None
+        self._last_advertisement_log = 0.0
+        self._connection_attempt = 0
+
+    @callback
+    def log_health(self, _now=None) -> None:
+        """Record allowlisted state without credentials or Bluetooth payloads."""
+        try:
+            self._log_health()
+        except Exception as err:  # noqa: BLE001 - Logging must not interrupt control.
+            _LOGGER.debug(
+                "CASAMBI_DIAG snapshot_unavailable error_type=%s", type(err).__name__
+            )
+
+    def _log_health(self) -> None:
+        now = monotonic()
+        info = bluetooth.async_last_service_info(
+            self.hass, self.address, connectable=True
+        )
+        try:
+            units = list(self.casa.units)
+            online_units = sum(unit.online for unit in units)
+            total_units = len(units)
+        except ConnectionStateError:
+            online_units = None
+            total_units = None
+        proxies = {
+            state.entity_id: state.state
+            for state in self.hass.states.async_all("update")
+            if "bluetooth_proxy" in state.entity_id
+        }
+        _LOGGER.info(
+            "CASAMBI_DIAG health address=%s connected=%s connected_age_s=%s "
+            "unit_update_age_s=%s advertisement_age_s=%s observed_source=%s "
+            "rssi=%s online_units=%s total_units=%s reconnect_locked=%s proxy_updates=%s",
+            self.address,
+            self.casa.connected,
+            round(now - self._connected_at, 1)
+            if self._connected_at is not None
+            else None,
+            round(now - self._last_unit_update, 1)
+            if self._last_unit_update is not None
+            else None,
+            round(now - self._last_advertisement, 1)
+            if self._last_advertisement is not None
+            else None,
+            info.source if info is not None else None,
+            info.rssi if info is not None else None,
+            online_units,
+            total_units,
+            self._reconnect_lock.locked(),
+            proxies,
+        )
+
+    @contextmanager
+    def trace_command(self, entity_id: str | None, operation: str):
+        """Measure a command without logging its payload or exception text."""
+        started = monotonic()
+        _LOGGER.info(
+            "CASAMBI_DIAG command_start entity=%s operation=%s connected=%s",
+            entity_id,
+            operation,
+            self.casa.connected,
+        )
+        try:
+            yield
+        except Exception as err:
+            _LOGGER.error(
+                "CASAMBI_DIAG command_failed entity=%s operation=%s elapsed_s=%.3f error_type=%s",
+                entity_id,
+                operation,
+                monotonic() - started,
+                type(err).__name__,
+            )
+            self.log_health()
+            raise
+        else:
+            _LOGGER.info(
+                "CASAMBI_DIAG command_returned entity=%s operation=%s elapsed_s=%.3f",
+                entity_id,
+                operation,
+                monotonic() - started,
+            )
 
     def _register_bluetooth_callback(self) -> None:
         self._cancel_bluetooth_callback = bluetooth.async_register_callback(
@@ -90,6 +187,14 @@ class CasambiApi:
 
     async def connect(self) -> None:
         """Connect to the Casmabi network."""
+        started = monotonic()
+        self._connection_attempt += 1
+        _LOGGER.info(
+            "CASAMBI_DIAG connect_start address=%s attempt=%s",
+            self.address,
+            self._connection_attempt,
+        )
+        self.log_health()
         try:
             device = bluetooth.async_ble_device_from_address(
                 self.hass, self.address, connectable=True
@@ -102,17 +207,48 @@ class CasambiApi:
 
             await self.casa.connect(device, self.password)
             self._first_disconnect = True
+            self._connected_at = monotonic()
+            _LOGGER.info(
+                "CASAMBI_DIAG connect_success address=%s elapsed_s=%.3f",
+                self.address,
+                monotonic() - started,
+            )
+            self.log_health()
         except BluetoothError as err:
+            _LOGGER.warning(
+                "CASAMBI_DIAG connect_failed address=%s elapsed_s=%.3f error_type=%s",
+                self.address,
+                monotonic() - started,
+                type(err).__name__,
+            )
             raise ConfigEntryNotReady("Failed to use bluetooth") from err
         except NetworkNotFoundError as err:
+            _LOGGER.warning(
+                "CASAMBI_DIAG connect_failed address=%s elapsed_s=%.3f error_type=%s",
+                self.address,
+                monotonic() - started,
+                type(err).__name__,
+            )
             raise ConfigEntryNotReady(
                 f"Network with address {self.address} wasn't found"
             ) from err
         except AuthenticationError as err:
+            _LOGGER.warning(
+                "CASAMBI_DIAG connect_failed address=%s elapsed_s=%.3f error_type=%s",
+                self.address,
+                monotonic() - started,
+                type(err).__name__,
+            )
             raise ConfigEntryAuthFailed(
                 f"Failed to authenticate to network {self.address}"
             ) from err
         except Exception as err:  # pylint: disable=broad-except
+            _LOGGER.warning(
+                "CASAMBI_DIAG connect_failed address=%s elapsed_s=%.3f error_type=%s",
+                self.address,
+                monotonic() - started,
+                type(err).__name__,
+            )
             raise ConfigEntryError(
                 f"Unexpected error creating network {self.address}"
             ) from err
@@ -152,6 +288,7 @@ class CasambiApi:
 
     async def disconnect(self) -> None:
         """Disconnects from the controller and disables automatic reconnect."""
+        _LOGGER.info("CASAMBI_DIAG intentional_disconnect address=%s", self.address)
         async with self._reconnect_lock:
             if self._cancel_bluetooth_callback is not None:
                 self._cancel_bluetooth_callback()
@@ -169,6 +306,12 @@ class CasambiApi:
 
     @callback
     def _casa_disconnect(self) -> None:
+        _LOGGER.warning(
+            "CASAMBI_DIAG disconnect_callback address=%s first_disconnect=%s",
+            self.address,
+            self._first_disconnect,
+        )
+        self.log_health()
         if self._first_disconnect:
             self._first_disconnect = False
             self.conf_entry.async_create_background_task(
@@ -195,6 +338,10 @@ class CasambiApi:
     async def try_reconnect(self) -> None:
         """Attemtps to reconnect to the Casambi network. Disconnects first to ensure a consitent state."""
         if self._reconnect_lock.locked():
+            _LOGGER.debug(
+                "CASAMBI_DIAG reconnect_skipped reason=lock_held address=%s",
+                self.address,
+            )
             return
 
         # Use locking to ensure that only one reconnect can happen at a time.
@@ -230,6 +377,13 @@ class CasambiApi:
 
     @callback
     def _unit_changed_handler(self, unit: Unit) -> None:
+        self._last_unit_update = monotonic()
+        _LOGGER.debug(
+            "CASAMBI_DIAG unit_update id=%s online=%s has_state=%s",
+            unit.deviceId,
+            unit.online,
+            unit.state is not None,
+        )
         if unit.deviceId not in self._callback_map:
             return
         for c in self._callback_map[unit.deviceId]:
@@ -241,6 +395,16 @@ class CasambiApi:
         service_info: bluetooth.BluetoothServiceInfoBleak,
         _change: bluetooth.BluetoothChange,
     ) -> None:
+        self._last_advertisement = monotonic()
+        if self._last_advertisement - self._last_advertisement_log >= 60:
+            self._last_advertisement_log = self._last_advertisement
+            _LOGGER.debug(
+                "CASAMBI_DIAG advertisement address=%s source=%s rssi=%s connectable=%s",
+                self.address,
+                service_info.source,
+                service_info.rssi,
+                service_info.connectable,
+            )
         if not self.casa.connected and service_info.connectable:
             self.conf_entry.async_create_background_task(
                 self.hass, self.try_reconnect(), "Reconnect"

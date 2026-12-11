@@ -122,7 +122,8 @@ class CasambiLight(CasambiEntity, LightEntity, metaclass=ABCMeta):
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn the entity of."""
-        await self._api.casa.setLevel(self._obj, 0)
+        with self._api.trace_command(self.entity_id, "turn_off"):
+            await self._api.casa.setLevel(self._obj, 0)
 
 
 class CasambiLightUnit(CasambiLight, CasambiUnitEntity):
@@ -193,51 +194,53 @@ class CasambiLightUnit(CasambiLight, CasambiUnitEntity):
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn on the unit."""
-        unit = cast("Unit", self._obj)
-        state = copy(unit.state)
-        if not state:
-            state = UnitState()
+        with self._api.trace_command(self.entity_id, "turn_on"):
+            unit = cast("Unit", self._obj)
+            state = copy(unit.state)
+            if not state:
+                state = UnitState()
 
-        # According to docs (https://developers.home-assistant.io/docs/core/entity/light#turn-on-light-device)
-        # we only ever get a single color attribute but there may be other non-color ones.
-        set_state = False
-        if ATTR_BRIGHTNESS in kwargs:
-            state.dimmer = kwargs[ATTR_BRIGHTNESS]
-            set_state = True
-        if ATTR_RGBW_COLOR in kwargs:
-            state.rgb = kwargs[ATTR_RGBW_COLOR][:3]
-            state.white = kwargs[ATTR_RGBW_COLOR][3]
-            state.colorsource = ColorSource.RGB
-            set_state = True
-        if ATTR_RGB_COLOR in kwargs:
-            state.rgb = kwargs[ATTR_RGB_COLOR]
-            state.colorsource = ColorSource.RGB
-            set_state = True
-        if ATTR_COLOR_TEMP_KELVIN in kwargs:
-            state.temperature = kwargs[ATTR_COLOR_TEMP_KELVIN]
-            state.colorsource = ColorSource.TEMPERATURE
-            set_state = True
-        if ATTR_XY_COLOR in kwargs:
-            state.xy = kwargs[ATTR_XY_COLOR]
-            state.colorsource = ColorSource.XY
-            set_state = True
+            # According to docs (https://developers.home-assistant.io/docs/core/entity/light#turn-on-light-device)
+            # we only ever get a single color attribute but there may be other non-color ones.
+            set_state = False
+            if ATTR_BRIGHTNESS in kwargs:
+                state.dimmer = kwargs[ATTR_BRIGHTNESS]
+                set_state = True
+            if ATTR_RGBW_COLOR in kwargs:
+                state.rgb = kwargs[ATTR_RGBW_COLOR][:3]
+                state.white = kwargs[ATTR_RGBW_COLOR][3]
+                state.colorsource = ColorSource.RGB
+                set_state = True
+            if ATTR_RGB_COLOR in kwargs:
+                state.rgb = kwargs[ATTR_RGB_COLOR]
+                state.colorsource = ColorSource.RGB
+                set_state = True
+            if ATTR_COLOR_TEMP_KELVIN in kwargs:
+                state.temperature = kwargs[ATTR_COLOR_TEMP_KELVIN]
+                state.colorsource = ColorSource.TEMPERATURE
+                set_state = True
+            if ATTR_XY_COLOR in kwargs:
+                state.xy = kwargs[ATTR_XY_COLOR]
+                state.colorsource = ColorSource.XY
+                set_state = True
 
-        if set_state:
-            await self._api.casa.setUnitState(unit, state)
-        else:
-            await self._api.casa.turnOn(self._obj)
+            if set_state:
+                await self._api.casa.setUnitState(unit, state)
+            else:
+                await self._api.casa.turnOn(self._obj)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn off the unit."""
-        # HACK: Try to get lights only supporting ONOFF to turn off.
-        # SetLevel doesn't seem to work for unknown reasons.
-        if self.color_mode == ColorMode.ONOFF:
-            unit = cast("Unit", self._obj)
-            await self._api.casa._send(  # noqa: SLF001
-                unit, bytes(unit.unitType.stateLength), _operation.OpCode.SetState
-            )
-        else:
-            await super().async_turn_off(**kwargs)
+        with self._api.trace_command(self.entity_id, "turn_off"):
+            # HACK: Try to get lights only supporting ONOFF to turn off.
+            # SetLevel doesn't seem to work for unknown reasons.
+            if self.color_mode == ColorMode.ONOFF:
+                unit = cast("Unit", self._obj)
+                await self._api.casa._send(  # noqa: SLF001
+                    unit, bytes(unit.unitType.stateLength), _operation.OpCode.SetState
+                )
+            else:
+                await self._api.casa.setLevel(self._obj, 0)
 
 
 class CasambiLightGroup(CasambiLight, CasambiNetworkGroup):
@@ -329,23 +332,24 @@ class CasambiLightGroup(CasambiLight, CasambiNetworkGroup):
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn on all units in the group."""
-        was_set = False
-        if ATTR_BRIGHTNESS in kwargs:
-            await self._api.casa.setLevel(self._obj, kwargs[ATTR_BRIGHTNESS])
-            was_set = True
-        if ATTR_RGB_COLOR in kwargs:
-            await self._api.casa.setColor(self._obj, kwargs[ATTR_RGB_COLOR])
-            was_set = True
-        elif ATTR_RGBW_COLOR in kwargs:
-            rgb, w = kwargs[ATTR_RGBW_COLOR][:3], kwargs[ATTR_RGBW_COLOR][3]
-            await self._api.casa.setColor(self._obj, rgb)
-            await self._api.casa.setWhite(self._obj, w)
-            was_set = True
+        with self._api.trace_command(self.entity_id, "turn_on"):
+            was_set = False
+            if ATTR_BRIGHTNESS in kwargs:
+                await self._api.casa.setLevel(self._obj, kwargs[ATTR_BRIGHTNESS])
+                was_set = True
+            if ATTR_RGB_COLOR in kwargs:
+                await self._api.casa.setColor(self._obj, kwargs[ATTR_RGB_COLOR])
+                was_set = True
+            elif ATTR_RGBW_COLOR in kwargs:
+                rgb, w = kwargs[ATTR_RGBW_COLOR][:3], kwargs[ATTR_RGBW_COLOR][3]
+                await self._api.casa.setColor(self._obj, rgb)
+                await self._api.casa.setWhite(self._obj, w)
+                was_set = True
 
-        if not was_set:
-            await self._api.casa.turnOn(self._obj)
-        elif ATTR_BRIGHTNESS not in kwargs:
-            # Sync brightness for group so that everything turns on.
-            # This might be a bit confusing because the rest isn't synced.
-            if self.brightness is not None:
-                await self._api.casa.setLevel(self._obj, self.brightness)
+            if not was_set:
+                await self._api.casa.turnOn(self._obj)
+            elif ATTR_BRIGHTNESS not in kwargs:
+                # Sync brightness for group so that everything turns on.
+                # This might be a bit confusing because the rest isn't synced.
+                if self.brightness is not None:
+                    await self._api.casa.setLevel(self._obj, self.brightness)
