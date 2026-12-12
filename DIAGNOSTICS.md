@@ -1,11 +1,15 @@
 # Casambi connection diagnostics
 
 This fork's `diagnostics-v0.2.2` branch is based on upstream v0.2.2 and keeps
-`casambi-bt==0.3.2`. Version `0.2.2.post3` adds observation only. It does not
-change pairing, credentials, caching, scanning settings, or reconnect policy.
+`casambi-bt==0.3.2`. Version `0.2.2.post4` adds a single recovery task per network.
+After disconnect it waits 30 seconds, then retries at 60, 120, 240 and
+300 seconds (capped). A minute health check catches missed disconnects.
+Each attempt has a 90-second timeout. Authentication failures start reauth
+and unload cancels recovery. SDK callbacks are registered once per client.
+The watchdog cannot detect a stale connection still reported as connected.
 
 Every diagnostic message starts with
-`[GUNNARTORFIS_CASAMBI_FORK version=0.2.2.post3] CASAMBI_DIAG`.
+`[GUNNARTORFIS_CASAMBI_FORK version=0.2.2.post4] CASAMBI_DIAG`.
 The version is embedded in the executing Python module, not read from the
 manifest at runtime. A `fork_loaded` startup message also identifies the fork
 URL and upstream base; minute health records repeat the prefix. Check fresh
